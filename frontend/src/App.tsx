@@ -1525,7 +1525,7 @@ export function WorkflowView({
         </aside>
       </div>
       <WorkflowStrip project={project} onSelect={() => {}} />
-      <WorkflowWorkbench project={project} update={update} />
+      <WorkflowWorkbench project={project} update={update} onOpenManual={() => go("artifacts")} />
     </>
   );
 }
@@ -7047,7 +7047,7 @@ export default function App() {
     <NotFoundPage scope="project" />
   ) : project ? (
     <EvaluationContext.Provider value={state.evaluationRuns.find(r => r.status === "Running" && r.projectId === project.id)}>
-      {(["artifacts", "diagrams", "documents", "changes", "governance"] as string[]).includes(section) && <details className="studio-ai-panel" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }}><summary><span>Task AI</span><span className="studio-ai-close">Close</span></summary><WorkflowWorkbench key={`${project.id}:${section}`} project={project} update={update} initialTask={section === "diagrams" ? "diagram" : section === "documents" ? "document" : section === "changes" ? "impact" : section === "governance" ? "validate" : "requirements"} /></details>}
+      {(["artifacts", "diagrams", "documents", "changes", "governance"] as string[]).includes(section) && <details className="studio-ai-panel" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); } }}><summary><span>Task AI</span><span className="studio-ai-close">Close</span></summary><WorkflowWorkbench key={`${project.id}:${section}`} project={project} update={update} onOpenManual={() => go("artifacts")} initialTask={section === "diagrams" ? "diagram" : section === "documents" ? "document" : section === "changes" ? "impact" : section === "governance" ? "validate" : "requirements"} /></details>}
       {["loan", "leave", "returns"].includes(project.id) && <p className="context-note warning">Demonstration project: prefilled artifacts and scores are synthetic examples, not research results. Create a fresh project for your own work.</p>}
       {renderProject()}
       {project.goals.length === 0 && (

@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field, field_validator
 
 DATA_DIR = Path(os.environ.get('BA_MATE_DATA_DIR', Path.home() / '.ba-mate')).expanduser()
 SESSION_TOKEN = secrets.token_urlsafe(32)
-APP_VERSION = '1.0.0-beta.3'
-FRAMEWORK_VERSION = 'F4-draft.1 (v1.0.0)'
-PROMPT_VERSION = 'evidence-workflow-3'
+APP_VERSION = '1.0.0-beta.4'
+FRAMEWORK_VERSION = 'F4-draft.2'
+PROMPT_VERSION = 'evidence-workflow-4'
 
 class ProviderConfig(BaseModel):
     provider: str = 'ollama'
@@ -22,7 +22,7 @@ class ProviderConfig(BaseModel):
     timeout_seconds: int = Field(default=180, ge=10, le=600)
     # No prototype 64K/8K ceilings: the selected provider supplies the limits.
     context_mode: Literal['manual', 'model'] = 'manual'
-    context_tokens: int = Field(default=8192, ge=2048)
+    context_tokens: int = Field(default=16384, ge=2048)
     output_tokens: int = Field(default=2048, ge=256)
     temperature: float = Field(default=0.2, ge=0, le=1)
 

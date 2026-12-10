@@ -88,11 +88,44 @@ function unresolved(pkg: ExportPackage) {
   if (pkg.document.goalId) goals.add(pkg.document.goalId);
   const scoped = (item: { id: string; goalId?: string }) => references.has(item.id) || !item.goalId || goals.has(item.goalId);
   const label = (item: { goalId?: string }) => item.goalId ? `; goal ${item.goalId}` : '; project-wide';
+  const openRegisters = pkg.project.registers.filter(item => scoped(item) && ['open', 'draft', 'in-review'].includes(item.status));
+  const registerLine = (item: Project['registers'][number]) => `- ${item.type} ${item.id}: ${item.title} (${item.status}${label(item)})`;
   return [
+    ...openRegisters.filter(item => item.type === 'Decision').map(registerLine),
     ...pkg.project.clarifications.filter(item => (scoped(item) || item.affects.some(id => includedIds.has(id))) && ['Unanswered', 'Deferred'].includes(item.status)).map(item => `- Clarification ${item.id}: ${item.question} (${item.status}${label(item)})`),
-    ...pkg.project.registers.filter(item => scoped(item) && ['open', 'draft', 'in-review'].includes(item.status)).map(item => `- ${item.type} ${item.id}: ${item.title} (${item.status}${label(item)})`),
+    ...openRegisters.filter(item => item.type !== 'Decision').map(registerLine),
     ...pkg.project.checks.filter(item => scoped(item) && ['Warning', 'Blocking'].includes(item.status)).map(item => `- Governance check ${item.id}: ${item.title} (${item.status}${label(item)})`),
   ];
+}
+
+function exportSummary(pkg: ExportPackage) {
+  const goalId = pkg.document.goalId;
+  const goal = pkg.project.goals?.find(item => item.id === goalId);
+  const goalLabel = goal?.title ?? goalId ?? 'Project-wide';
+  const scope = [pkg.project.name, goalLabel, pkg.document.name];
+  if (pkg.approved) scope.push(`${pkg.manifest.length} approved revisions in the baseline manifest`);
+  const decisions = unresolved(pkg);
+  const preview = decisions.slice(0, 3).map(item => item.replace(/^- /, ''));
+  if (decisions.length > preview.length) preview.push('See the full unresolved decisions section for the remaining items.');
+  if (!preview.length) preview.push('None recorded in this revision.');
+  return {
+    revision: `${pkg.label} · Document ${pkg.document.id} v${pkg.document.version}`,
+    status: pkg.approved ? 'Approved baseline' : 'Working draft — not approved',
+    scope: scope.join(' · '),
+    decisions: preview,
+  };
+}
+
+function markdownExportSummary(pkg: ExportPackage) {
+  const summary = exportSummary(pkg);
+  return [
+    `> **Revision** · ${summary.revision}`,
+    `> **Status** · ${summary.status}`,
+    `> **Scope** · ${summary.scope}`,
+    '>',
+    '> **Open decisions and review items**',
+    ...summary.decisions.map(item => `> - ${item}`),
+  ].join('\n');
 }
 
 export function buildMarkdown(pkg: ExportPackage) {
@@ -117,7 +150,7 @@ export function buildMarkdown(pkg: ExportPackage) {
   const traceText = traces.length ? traces.map(link => `- ${link.id}: ${link.from} (v${link.fromRevision ?? '?'}) → ${link.to} (v${link.toRevision ?? '?'}) — ${link.relation}; ${traceDisplayStatus(pkg.project, link)}${traceDisplayStatus(pkg.project, link) !== link.status ? ` (recorded ${link.status}; ${traceDisplayStatus(pkg.project, link) === 'Broken' ? 'endpoint missing' : 'review needed'})` : ''}; ${passageLabel(pkg.project, link)}`).join('\n') : '- No trace links recorded for this document.';
   const details = [...linkedIds].map(id => artifactRecord(pkg, id)).join('\n\n');
   const uncertainty = unresolved(pkg);
-  return `---\n${metadata}\n---\n\n# ${pkg.document.name}\n\n> ${pkg.label}. ${pkg.approved ? 'This file is an immutable approved baseline.' : 'This file is a working draft and requires BA approval.'}\n\n${sections}\n\n# Referenced BA records\n\n${details || 'No linked BA records.'}\n\n# Traceability\n\n${traceText}\n\n# Unresolved decisions and review items\n\n${uncertainty.length ? uncertainty.join('\n') : '- None recorded in this revision.'}\n\n# Selected revision manifest\n\n${pkg.manifest.map(item => `- ${item.type} ${item.id} v${item.revision}`).join('\n')}`;
+  return `---\n${metadata}\n---\n\n# ${pkg.document.name}\n\n> ${pkg.label}. ${pkg.approved ? 'This file is an immutable approved baseline.' : 'This file is a working draft and requires BA approval.'}\n\n${markdownExportSummary(pkg)}\n\n${sections}\n\n# Referenced BA records\n\n${details || 'No linked BA records.'}\n\n# Traceability\n\n${traceText}\n\n# Unresolved decisions and review items\n\n${uncertainty.length ? uncertainty.join('\n') : '- None recorded in this revision.'}\n\n# Selected revision manifest\n\n${pkg.manifest.map(item => `- ${item.type} ${item.id} v${item.revision}`).join('\n')}`;
 }
 
 export function buildDeveloperMarkdown(pkg: ExportPackage) {
@@ -127,7 +160,7 @@ export function buildDeveloperMarkdown(pkg: ExportPackage) {
   const requirements = pkg.project.requirements.filter(include), stories = pkg.project.stories.filter(include);
   const diagrams = pkg.project.diagrams.filter(item => pkg.approved ? manifestIds.has(item.id) : scoped(item) && item.linkedIds.some(id => requirements.some(requirement => requirement.id === id) || stories.some(story => story.id === id)));
   const changes = pkg.project.changes.filter(change => scoped(change) || (pkg.approved && ((change.patches ?? []).some(patch => patch.status === 'Applied' && manifestIds.has(patch.artifactId)) || change.impacts.some(impact => impact.selected && manifestIds.has(impact.id)))));
-  return `---\nartifact: ${yaml('BA Mate developer handover')}\nsource_document: ${yaml(pkg.document.id)}\nselected_revision: ${yaml(pkg.label)}\n${pkg.exportId ? `export_id: ${yaml(pkg.exportId)}\n` : ''}approval_status: ${yaml(pkg.approved ? 'Approved baseline' : 'Working draft — not approved')}\n---\n\n# ${pkg.document.name} — developer handover\n\nThis package contains only BA decisions and constraints recorded in the selected revision. It does not prescribe architecture, technologies, endpoints, data models, or implementation choices that the BA has not specified.\n\n## Requirements\n\n${requirements.map(requirement => `### ${requirement.id} — ${requirement.title}\n\n${requirement.statement}\n\n**Acceptance criteria**\n${bullets(requirement.fitCriteria)}\n\n**Business rules**\n${bullets(requirement.businessRules)}\n\n**Recorded dependencies / constraints**\n${bullets(requirement.dependencies)}\n\n**Evidence and related links**\n${bullets(evidenceReferences(pkg.project, requirement.id, requirement.sourceIds))}`).join('\n\n') || 'No in-scope requirements.'}\n\n## User stories\n\n${stories.map(story => `### ${story.id}\n\n${storyNarrative(story)}\n\n${bullets(story.criteria)}\n\n**Evidence and related links**\n${bullets(evidenceReferences(pkg.project, story.id, story.sourceIds))}`).join('\n\n') || 'No in-scope user stories.'}\n\n## Process diagrams\n\n${diagrams.map(diagram => `### ${diagram.id} — ${diagram.name}\n\n\`\`\`mermaid\n${diagram.source}\n\`\`\``).join('\n\n') || 'No linked process diagrams.'}\n\n## Change notes\n\n${changes.map(change => `- ${change.id}: ${change.title} — ${change.status}. ${change.rationale}`).join('\n') || '- No in-scope change records.'}\n\n## Unresolved decisions\n\n${unresolved(pkg).join('\n') || '- None recorded.'}\n\n## Revision manifest\n\n${pkg.manifest.map(item => `- ${item.type} ${item.id} v${item.revision}`).join('\n')}`;
+  return `---\nartifact: ${yaml('BA Mate developer handover')}\nsource_document: ${yaml(pkg.document.id)}\nselected_revision: ${yaml(pkg.label)}\n${pkg.exportId ? `export_id: ${yaml(pkg.exportId)}\n` : ''}approval_status: ${yaml(pkg.approved ? 'Approved baseline' : 'Working draft — not approved')}\n---\n\n# ${pkg.document.name} — developer handover\n\n${markdownExportSummary(pkg)}\n\nThis package contains only BA decisions and constraints recorded in the selected revision. It does not prescribe architecture, technologies, endpoints, data models, or implementation choices that the BA has not specified.\n\n## Requirements\n\n${requirements.map(requirement => `### ${requirement.id} — ${requirement.title}\n\n${requirement.statement}\n\n**Acceptance criteria**\n${bullets(requirement.fitCriteria)}\n\n**Business rules**\n${bullets(requirement.businessRules)}\n\n**Recorded dependencies / constraints**\n${bullets(requirement.dependencies)}\n\n**Evidence and related links**\n${bullets(evidenceReferences(pkg.project, requirement.id, requirement.sourceIds))}`).join('\n\n') || 'No in-scope requirements.'}\n\n## User stories\n\n${stories.map(story => `### ${story.id}\n\n${storyNarrative(story)}\n\n${bullets(story.criteria)}\n\n**Evidence and related links**\n${bullets(evidenceReferences(pkg.project, story.id, story.sourceIds))}`).join('\n\n') || 'No in-scope user stories.'}\n\n## Process diagrams\n\n${diagrams.map(diagram => `### ${diagram.id} — ${diagram.name}\n\n\`\`\`mermaid\n${diagram.source}\n\`\`\``).join('\n\n') || 'No linked process diagrams.'}\n\n## Change notes\n\n${changes.map(change => `- ${change.id}: ${change.title} — ${change.status}. ${change.rationale}`).join('\n') || '- No in-scope change records.'}\n\n## Unresolved decisions\n\n${unresolved(pkg).join('\n') || '- None recorded.'}\n\n## Revision manifest\n\n${pkg.manifest.map(item => `- ${item.type} ${item.id} v${item.revision}`).join('\n')}`;
 }
 
 const exportRevisionName = (pkg: ExportPackage) => pkg.approved ? pkg.baseline!.version : `working-v${pkg.document.version}-${pkg.exportId}`;
@@ -175,6 +208,10 @@ export const exportDocx = async (project: Project, documentId: string, selection
   const pkg = resolveExport(project, documentId, selection);
   const { Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun, Table, TableCell, TableRow, WidthType } = await import('docx');
   const children: (InstanceType<typeof Paragraph> | InstanceType<typeof Table>)[] = [new Paragraph({ text: pkg.document.name, heading: HeadingLevel.TITLE }), new Paragraph({ children: [new TextRun({ text: `${pkg.label} · ${pkg.approved ? 'Approved baseline' : 'Working draft — requires BA approval'}`, italics: true })] })];
+  const summary = exportSummary(pkg);
+  children.push(new Paragraph(summary.revision), new Paragraph('Scope · ' + summary.scope));
+  children.push(new Paragraph({ text: 'Open decisions and review items', keepNext: true }));
+  for (const decision of summary.decisions) children.push(new Paragraph({ text: decision, bullet: { level: 0 } }));
   if (pkg.exportId) children.push(new Paragraph({ text: `Working export ID: ${pkg.exportId}` }));
   for (const section of pkg.document.sections) { children.push(new Paragraph({ text: section.title, heading: HeadingLevel.HEADING_1, keepNext: true })); for (const block of section.blocks) {
     if (block.type === 'diagram' && block.embedding) { const diagram = pkg.project.diagrams.find(item => item.id === block.embedding!.diagramId); if (diagram) { const png = await svgToPng(await renderedDiagram(diagram.source, diagram.id)); const scale = Math.min(500 / png.width, 650 / png.height); children.push(new Paragraph({ text: diagramCaption(diagram, block), keepNext: true })); children.push(new Paragraph({ children: [new ImageRun({ type: 'png', data: png.data, altText: { name: diagram.name, description: diagramCaption(diagram, block) + '. See the referenced diagram record for its source.' }, transformation: { width: Math.round(png.width * scale), height: Math.round(png.height * scale) } })] })); } else children.push(new Paragraph(`[Diagram ${block.embedding.diagramId} is absent from the selected revision.]`)); }
@@ -202,6 +239,11 @@ export const exportPdf = async (project: Project, documentId: string, selection?
   const write = (text: string, size = 10, color = 25, gap = 8) => { pdf.setFontSize(size); pdf.setTextColor(color); const lines: string[] = pdf.splitTextToSize(text.replace(/→/g, '->'), width); for (const line of lines) { reserve(size + 3); pdf.text(line, 48, y); y += size + 3; } y += gap; };
   write(pkg.document.name, 20, 25, 8);
   write(`${pkg.label} · ${pkg.approved ? 'Approved baseline' : 'Working draft — requires BA approval'}`, 9, 90);
+  const summary = exportSummary(pkg);
+  write(summary.revision, 9, 90);
+  write('Scope · ' + summary.scope, 9, 90);
+  write('Open decisions and review items', 10);
+  for (const decision of summary.decisions) write(decision, 9);
   if (pkg.exportId) write(`Working export ID: ${pkg.exportId}`, 8, 90);
   for (const section of pkg.document.sections) {
     const first = section.blocks[0];

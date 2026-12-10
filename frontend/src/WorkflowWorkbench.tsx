@@ -3,10 +3,10 @@ import { similarQuestions } from "./similarQuestions";
 import { storyNarrative } from "./storyNarrative";
 import { DiagramPreview } from "./DiagramPreview";
 import { useEvaluation } from "./EvaluationContext";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Project } from './types';
-import { api } from './api';
-import { projectEvidence } from './modelGateway';
+import { api, type ProviderSettings } from './api';
+import { projectEvidence, type ModelContextItem } from './modelGateway';
 import { modelSourceProblems, sourceCheckFingerprint } from './sourceScope';
 import { verifyGoalSourceOriginals } from './workspaceFiles';
 import { applyProposal, evidenceFingerprint, type Proposal, type RunMetadata, type SavedRun, type TaskKind } from './workflow';
@@ -14,8 +14,8 @@ import { addAudit, blockers } from './store';
 import { notify } from './ui';
 const tasks: Record<TaskKind, { label: string; prompt: string }> = {
   clarify: { label: 'Find gaps and ask questions', prompt: 'Identify the most consequential missing facts or conflicts. Ask up to five targeted questions. Do not repeat questions already answered.' },
-  requirements: { label: 'Draft requirements and user stories', prompt: 'Draft up to three requirements and related user stories from reviewed evidence and clarification answers. Include acceptance criteria and disclose assumptions. If essential information is missing, ask questions instead.' },
-  validate: { label: 'Review quality and evidence', prompt: 'Review current requirements for ambiguity, consistency, testability, unsupported assumptions, stakeholder omissions and traceability. Return actionable findings supported by evidence, not generic checklist reminders.' },
+  requirements: { label: 'Draft requirements and user stories', prompt: 'Draft up to three requirements and related user stories from reviewed evidence and clarification answers. Cover each relevant confirmed branch with testable criteria and cite its supporting answer or evidence. Keep open or superseded decisions distinct. If essential information is missing, ask questions instead.' },
+  validate: { label: 'Review quality and evidence', prompt: 'Review current requirements for ambiguity, testability and traceability. Compare relevant normal, exception and repeat paths to their supporting evidence and confirmed decisions, including who may authorize an action. Identify missing branches or conflicting and superseded rules as specific findings.' },
   diagram: { label: 'Draft a process diagram', prompt: 'Create one Mermaid flowchart grounded in the reviewed requirements and business rules. Explain any unresolved assumptions.' },
   document: { label: 'Draft document sections', prompt: 'Draft concise SRS sections from the reviewed requirements. Identify gaps instead of inventing details. Cite evidence identifiers.' },
   impact: { label: 'Assess a proposed change', prompt: 'Assess the change described below against current evidence and artifacts. Identify affected requirement IDs, conflicting rules and necessary revalidation.' },
@@ -57,7 +57,39 @@ function ProposalRecord({ proposal }: { proposal: Proposal }) {
     {!!proposal.limitations.length && <ul>{proposal.limitations.map((l, i) => <li key={i}>{l}</li>)}</ul>}
   </div>;
 }
-export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: { project: Project; update: (fn: (p: Project) => void) => void; initialTask?: TaskKind }) {
+function ProposalEvidence({ ids, context, project, receipt, stale }: {
+  ids: string[]; context: Map<string, ModelContextItem>; project: Project; receipt: SavedRun['receipt']; stale: boolean;
+}) {
+  if (!ids.some(id => id.trim())) return <p className="context-note warning">No evidence cited for this item.</p>;
+  return <div className="proposal-evidence">
+    {[...new Set(ids.map(id => id.trim()).filter(Boolean))].map(id => {
+      const entry = context.get(id);
+      const source = project.sources.find(item => item.id === id);
+      const answer = project.clarifications.find(item => item.id === id && item.status === 'Answered');
+      const partial = receipt.partial_reference_ids.includes(id);
+      const omitted = receipt.omitted_reference_ids.includes(id);
+      const included = receipt.included_reference_ids.includes(id);
+      const title = source?.name ?? entry?.type ?? 'Evidence';
+      if (stale || !entry || omitted || (!included && !partial)) {
+        const reason = stale ? 'Proposal context is stale' : omitted ? 'Omitted from this run' : 'Unavailable in this run';
+        return <p key={id} className="context-note warning">{id} · {reason}. No excerpt available for this proposal.</p>;
+      }
+      return <details key={id} className="proposal-citation" open={!!answer || source?.passages?.length === 1}>
+        <summary>{id} · {title}{partial ? ' · Partially included' : ''}</summary>
+        {partial && <p className="context-note warning">The run receipt only confirms partial inclusion. The text below is from the current reviewed record.</p>}
+        {answer?.answer?.trim()
+          ? <div><p><strong>{answer.question}</strong></p><blockquote>{answer.answer}</blockquote>{answer.answerAuthority && <p>Confirmed by {answer.answerAuthority}</p>}</div>
+          : source?.passages?.length
+            ? source.passages.map((passage, index) => <div key={index}><p><strong>{passage.locator}</strong></p><blockquote>{passage.text}</blockquote></div>)
+            : source?.content?.trim() ? <blockquote>{source.content}</blockquote> : <p>No source excerpt or confirmed answer recorded for this reference.</p>}
+      </details>;
+    })}
+  </div>;
+}
+
+export function WorkflowWorkbench({ project, update, initialTask = 'clarify', onOpenManual }: {
+  project: Project; update: (fn: (p: Project) => void) => void; initialTask?: TaskKind; onOpenManual?: () => void;
+}) {
   const evaluation = useEvaluation();
   const [task, setTask] = useState<TaskKind>(initialTask);
   const [instruction, setInstruction] = useState('');
@@ -71,6 +103,21 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: 
   const [sourceError, setSourceError] = useState(false);
   const [condition, setCondition] = useState<'Generic AI' | 'Proposed workflow'>('Proposed workflow');
   const [selected, setSelected] = useState<string[]>([]);
+  const [connection, setConnection] = useState<Pick<ProviderSettings, 'provider' | 'model'> | null>();
+  const manualEvaluation = evaluation?.condition === 'Manual';
+  useEffect(() => {
+    if (manualEvaluation) return;
+    const request = new AbortController();
+    void (async () => {
+      try {
+        const settings = await api<ProviderSettings>('/api/settings', { signal: request.signal });
+        if (!request.signal.aborted) setConnection(settings?.provider ? { provider: settings.provider, model: settings.model } : null);
+      } catch {
+        if (!request.signal.aborted) setConnection(null);
+      }
+    })();
+    return () => request.abort();
+  }, [manualEvaluation]);
   const controller = useRef<AbortController | undefined>(undefined);
   const activeRunId = useRef<string | undefined>(undefined);
   const cancelServerRun = () => {
@@ -84,6 +131,11 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: 
   const pending = [...(project.aiRuns ?? [])].reverse().find(r => r.status === 'pending' && r.goalId === project.activeGoalId);
   const sourceProblems = modelSourceProblems(project);
   const proposalStale = !!pending && (pending.goalId !== project.activeGoalId || pending.fingerprint !== evidenceFingerprint(project));
+  const context = useMemo(() => projectEvidence(project), [project]);
+  const citedContext = useMemo(() => new Map(context.map(item => [item.id, item])), [context]);
+  const sourceSummary = context.filter(item => item.type === 'Source');
+  const localOnly = !project.cloudAllowed || context.some(item => item.confidential);
+  const providerLabel = connection?.provider === 'ollama' ? 'Ollama' : connection?.provider;
   useEffect(() => {
     const id = acceptanceAttempt.current;
     if (!id) return;
@@ -130,7 +182,6 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: 
       });
     };
     try {
-      const context = projectEvidence(project);
       const response = await api<{ metadata: RunMetadata; result: { proposal: Proposal; context_receipt: SavedRun['receipt'] } }>('/api/v1/workflow/run', { method: 'POST', signal: requestController.signal, body: JSON.stringify({ request_id: runId, expected_configuration: evaluation?.connectionSignature, project_id: project.id, goal_id: goalId, task, prompt: `${(evaluation?.condition ?? condition) === 'Generic AI' ? `Please help with this BA task: ${tasks[task].label}.` : tasks[task].prompt}\n${instruction}`, context, condition: evaluation?.condition ?? condition, cloud_allowed: project.cloudAllowed ?? false }) });
       // Validate Mermaid using the actual renderer before offering it as a change.
       let validationError: string | undefined;
@@ -223,20 +274,32 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: 
     <div className="workbench-controls"><label>Task<select value={task} onChange={e => setTask(e.target.value as TaskKind)}>{Object.entries(tasks).map(([id, t]) => <option key={id} value={id}>{t.label}</option>)}</select></label>
     <label>{task === 'impact' ? 'Change to assess (required)' : 'Additional instructions (optional)'}<textarea value={instruction} onChange={e => setInstruction(e.target.value)} placeholder={task === 'impact' ? 'Describe the change to assess…' : 'Explain the specific outcome you need…'} /></label></div>
     <ProjectProcessingPreference project={project} update={update} />
-    <details><summary>Comparison mode and included evidence</summary><label>AI comparison condition<select disabled={!!evaluation} value={evaluation?.condition === "Manual" ? condition : evaluation?.condition ?? condition} onChange={e => setCondition(e.target.value as typeof condition)}><option>Proposed workflow</option><option>Generic AI</option></select></label><p>Generic AI uses a simple task instruction with the same available evidence and output format. Manual comparison tasks should be completed without running AI. Only reviewed sources explicitly selected for this goal are included; an empty source selection means no source is sent.</p><ul>{projectEvidence(project).map(e => <li key={e.id}>{e.id} v{e.version ?? 1} · {e.provenance} · {e.content.length.toLocaleString()} characters{e.confidential ? ' · local processing only' : ''}</li>)}</ul></details>
+    <details><summary>Comparison mode and included evidence</summary><label>AI comparison condition<select disabled={!!evaluation} value={manualEvaluation ? condition : evaluation?.condition ?? condition} onChange={e => setCondition(e.target.value as typeof condition)}><option>Proposed workflow</option><option>Generic AI</option></select></label><p>Generic AI uses a simple task instruction with the same available evidence and output format. Manual comparison tasks should be completed without running AI. Only reviewed sources explicitly selected for this goal are included; an empty source selection means no source is sent.</p><ul>{context.map(e => <li key={e.id}>{e.id} v{e.version ?? 1} · {e.provenance} · {e.content.length.toLocaleString()} characters{e.confidential ? ' · local processing only' : ''}</li>)}</ul></details>
     {blockers(project, project.activeGoalId) > 0 && <p className="context-note">There are unresolved blockers. You can investigate them here; final approval stays blocked.</p>}
     {sourceProblems.length > 0 && <p className="context-note warning" role="status">Review and select the current revisions in Sources before running AI: {sourceProblems.join(', ')}.</p>}
     {!project.activeGoalId && <p className="context-note">Start a project goal before running an AI task.</p>}
     {pending && <p className="context-note">Review or reject the current proposal below before running another task.</p>}
     {task === 'impact' && !instruction.trim() && <p className="context-note">Describe the proposed change above to enable the impact analysis.</p>}
-    <button className="primary-button" disabled={evaluation?.condition === "Manual" || busy || !!pending || !project.activeGoalId || sourceProblems.length > 0 || (task === 'impact' && !instruction.trim())} onClick={() => void run()}>{busy ? 'Preparing a proposal…' : 'Run selected task'}</button>
+    {!manualEvaluation && <div className="context-note" aria-label="Run context">
+      <p><strong>Configured provider</strong> · {connection ? `${providerLabel} / ${connection.model}` : connection === null ? 'Settings unavailable' : 'Loading settings…'}{localOnly && ' · Goal requires local processing'}</p>
+      <p><strong>Selected sources ready for this run</strong> · {sourceSummary.length ? sourceSummary.map(item => `${item.id} v${item.version ?? 1} · ${item.provenance}`).join(' | ') : 'None'}</p>
+    </div>}
+    <button className="primary-button" disabled={manualEvaluation || busy || !!pending || !project.activeGoalId || sourceProblems.length > 0 || (task === 'impact' && !instruction.trim())} onClick={() => void run()}>{busy ? 'Preparing a proposal…' : 'Run selected task'}</button>
     {busy && <><p role="status">Checking sources or waiting for the model. Local models may take several minutes. Your existing artifacts are unchanged.</p><button onClick={() => { controller.current?.abort(); controller.current = undefined; cancelServerRun(); setBusy(false); setError('The request was cancelled. Your BA work is unchanged.'); }}>Cancel request</button></>}
+    {project.activeGoalId && <p><a href={`/projects/${project.id}/artifacts`} onClick={event => {
+      if (onOpenManual && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        event.currentTarget.closest('.studio-ai-panel')?.removeAttribute('open');
+        onOpenManual();
+      }
+    }}>Open the manual artifact editor</a></p>}
     {evaluation && <p className="context-note">Evaluation {evaluation.caseId} · {evaluation.condition}{evaluation.condition === "Manual" ? " — AI is disabled for this run." : " — the comparison condition is fixed for this run."}</p>}
     {error && <div role="alert" className="form-error recovery-actions"><p>{error}</p>{sourceError ? <a href={`/projects/${project.id}/sources`}>Review sources</a> : <a href="/settings">Check AI connection settings</a>}<span>Or continue editing sources, questions and artifacts manually; existing work is unchanged.</span></div>}
     {pending && edited && <div className="proposal-review"><h3>Review the proposal</h3>{proposalStale && <p className="context-note warning" role="status">Project evidence changed since this proposal was generated. Reject this proposal to retain it in history, then run the task again with the current evidence.</p>}<p>{edited.summary}</p><p className="muted">{pending.metadata.model} · {pending.metadata.condition} · {(pending.metadata.elapsed_ms / 1000).toFixed(1)} seconds</p>
-      {project.clarifications.some(q => q.status === 'Answered' && q.answer?.trim()) && <aside className="context-note"><strong>Check against recorded answers</strong>{project.clarifications.filter(q => q.status === 'Answered' && q.answer?.trim()).map(q => <p key={q.id}><b>{q.id}</b>: {q.answer}</p>)}<p>Check the business rule, actor and exceptions as well as any numbers. A valid format or source identifier does not prove the draft is correct.</p></aside>}
+      <p className="context-note">Check each criterion against its cited evidence. Look for missing branches, exceptions, repeat actions and decisions that still need confirmation.</p>
       {pending.receipt.token_budget && <p className="muted" title={pending.receipt.counting_method}>Estimated input {pending.receipt.estimated_tokens?.toLocaleString()} / {pending.receipt.token_budget.toLocaleString()} context tokens · output allowance {pending.receipt.output_reservation?.toLocaleString()} · actual input {pending.metadata.usage.input_tokens?.toLocaleString() ?? 'unavailable'} / output {pending.metadata.usage.output_tokens?.toLocaleString() ?? 'unavailable'}</p>}
-      {(pending.receipt.omitted_reference_ids.length > 0 || pending.receipt.partial_reference_ids.length > 0) && <p className="context-note warning">Not fully included: {[...pending.receipt.omitted_reference_ids, ...pending.receipt.partial_reference_ids].join(', ')}. Review whether essential context is missing.</p>}
+      {pending.receipt.omitted_reference_ids.length > 0 && <p className="context-note warning">Omitted from this run: {pending.receipt.omitted_reference_ids.join(', ')}.</p>}
+      {pending.receipt.partial_reference_ids.length > 0 && <p className="context-note warning">Partially included: {pending.receipt.partial_reference_ids.join(', ')}.</p>}
       <div className="bulk-selection-controls proposal-selection-controls">
         <span>{selected.length} selected · Review each suggestion before adding it.</span>
         <button type="button" disabled={checkingAcceptance} onClick={() => setSelected((['questions', 'requirements', 'stories', 'findings', 'diagrams', 'sections'] as const).flatMap(group => edited[group].map((_, index) => `${group}:${index}`)))}>Select all suggestions</button>
@@ -251,7 +314,9 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify' }: 
           {Object.entries(values).filter(([field]) => !['source_ids', 'kind', 'priority', 'severity'].includes(field)).map(([field, value]) => <label key={field}>{field === 'source' ? 'Diagram code (Mermaid)' : field.replaceAll('_', ' ')}<textarea rows={field === 'source' ? 8 : 2} value={Array.isArray(value) ? value.join('\n') : String(value)} onChange={e => edit(group, index, field, e.target.value)} /></label>)}
           {matches.length > 0 && <aside className="context-note warning"><strong>Similar questions already recorded</strong><p>Compare before adding. These are text-based suggestions and may have a different meaning or scope.</p><ul>{matches.map(({ item: match, exact }) => <li key={match.id}><b>{match.id}</b> · {match.status} · {match.goalId ? `Goal: ${project.goals.find(goal => goal.id === match.goalId)?.title ?? match.goalId}` : 'Project-wide'}{exact ? ' · matching wording' : ' · similar wording'}: {match.question}</li>)}</ul></aside>}
           {group === 'diagrams' && <DiagramPreview source={String(values.source)} />}
-          <label>Evidence identifiers (one per line)<textarea rows={2} value={(values.source_ids as string[]).join('\n')} onChange={e => edit(group, index, 'source_ids', e.target.value)} /></label><small>Use supplied evidence only and verify that it supports this item.</small><details><summary>Available evidence ({pending.receipt.included_reference_ids.length})</summary><p>{pending.receipt.included_reference_ids.join(', ') || 'No evidence identifiers supplied.'}</p></details>
+          <label>Evidence identifiers (one per line)<textarea rows={2} value={item.source_ids.join('\n')} onChange={e => edit(group, index, 'source_ids', e.target.value)} /></label>
+          <ProposalEvidence ids={item.source_ids} context={citedContext} project={project} receipt={pending.receipt} stale={proposalStale} />
+          <details><summary>Available evidence ({pending.receipt.included_reference_ids.length})</summary><p>{pending.receipt.included_reference_ids.join(', ') || 'No evidence identifiers supplied.'}</p></details>
         </article>;
       }))}
       </fieldset>

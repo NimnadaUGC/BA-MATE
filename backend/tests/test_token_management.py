@@ -111,6 +111,16 @@ class RequestBudgetTests(unittest.TestCase):
             self.assertEqual(tokens.count_tokens('සිංහල 😀'), len('සිංහල 😀'.encode('utf-8')))
             self.assertIn('unavailable', tokens.counting_method())
 
+    def test_clean_default_profile_fits_a_structured_request_without_tokenizer_cache(self):
+        request = self.request(task='requirements', context=[
+            {'id': 'PROJECT-BRIEF', 'type': 'Brief', 'content': 'A clerk verifies the order reference at pickup.'},
+        ])
+        with patch('app.token_management._encoding', return_value=None):
+            _, receipt = prepare_messages(request, ProviderConfig(), schema_for_provider('requirements'))
+        self.assertEqual(receipt['included_reference_ids'], ['PROJECT-BRIEF'])
+        self.assertEqual(receipt['partial_reference_ids'], [])
+        self.assertLessEqual(receipt['estimated_tokens'] + receipt['output_reservation'] + receipt['safety_tokens'], receipt['token_budget'])
+
     def test_output_reservation_cannot_consume_context(self):
         with self.assertRaises(HTTPException):
             tokens.apply_model_limits(ProviderConfig(context_tokens=8192, output_tokens=8192), {})

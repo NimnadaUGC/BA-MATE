@@ -8809,6 +8809,13 @@ html[data-density="comfortable"] .global-nav button {
 .proposal-review { border-top:1px solid #d8dee8; margin-top:24px; padding-top:20px; }
 .proposal-item { border:1px solid #d8dee8; border-radius:10px; padding:16px; margin:16px 0; background:#f8fafc; }
 .proposal-item textarea { background:white; resize:vertical; }
+.proposal-citation blockquote {
+  margin: 0.5rem 0 0.75rem;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--border, #d8dee8);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .workflow-workbench details,.model-setup details { margin:16px 0; }
 .workflow-workbench summary,.model-setup summary { cursor:pointer; font-weight:600; }
 .source-transcript { white-space:pre-wrap; overflow-wrap:anywhere; max-height:420px; overflow:auto; padding:16px; border:1px solid #d8dee8; border-radius:8px; background:#f8fafc; line-height:1.6; }

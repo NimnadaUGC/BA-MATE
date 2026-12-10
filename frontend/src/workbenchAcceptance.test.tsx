@@ -31,6 +31,31 @@ function button(text: string) { return [...container.querySelectorAll('button')]
 function status() { return container.querySelector('[aria-label="run status"]')?.textContent; }
 afterEach(() => { if (root) act(() => root.unmount()); container?.remove(); verify.mockReset(); });
 describe('workbench proposal source checks', () => {
+  it('places supplied routing evidence beside the criterion and keeps every selected branch on adoption', async () => {
+    const project = makeProject();
+    const answer = {
+      id: 'CL-INT02', priority: 'Blocking', question: 'Which queue owns each reason?', rationale: 'Resolve routing',
+      sourceId: 'PROJECT-BRIEF', owner: 'Finance Delivery', status: 'Answered',
+      answer: 'Price to Purchasing, Quantity to Receiving, and Other to Accounts Payable.',
+      answerAuthority: 'Finance delivery owner', suggestions: [], affects: [], goalId: project.activeGoalId,
+    } as const;
+    project.clarifications.push({ ...answer, suggestions: [], affects: [] });
+    const branches = ['Price → Purchasing', 'Quantity → Receiving', 'Other → Accounts Payable'];
+    const run = project.aiRuns![0];
+    run.fingerprint = evidenceFingerprint(project);
+    run.receipt.included_reference_ids = [answer.id];
+    run.proposal.questions = [];
+    run.proposal.requirements = [{ kind: 'Functional', title: 'Route each dispute reason', statement: 'The portal routes by reason.',
+      rationale: 'Use the confirmed queue decision.', acceptance_criteria: branches, source_ids: [answer.id], assumptions: [] }];
+    verify.mockResolvedValue(undefined);
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+    await act(async () => { root.render(<WorkflowWorkbench project={project} update={fn => fn(project)} />); });
+    expect(container.querySelector('.proposal-item .proposal-citation')?.textContent).toContain(answer.answer);
+    await act(async () => { container.querySelector<HTMLInputElement>('.proposal-item input[type=checkbox]')!.click(); });
+    await act(async () => { button('Add 1 items').click(); });
+    expect(project.aiRuns?.[0].status).toBe('accepted');
+    expect(project.requirements.find(item => item.title === 'Route each dispute reason')?.fitCriteria).toEqual(branches);
+  });
   it('explains the required change before enabling impact analysis', async () => {
     const project = makeProject(); project.aiRuns = [];
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
