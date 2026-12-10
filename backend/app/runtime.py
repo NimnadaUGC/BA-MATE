@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field, field_validator
 
 DATA_DIR = Path(os.environ.get('BA_MATE_DATA_DIR', Path.home() / '.ba-mate')).expanduser()
 SESSION_TOKEN = secrets.token_urlsafe(32)
-APP_VERSION = '1.0.0-beta.4'
-FRAMEWORK_VERSION = 'F4-draft.2'
-PROMPT_VERSION = 'evidence-workflow-4'
+APP_VERSION = '1.0.0-beta.5'
+FRAMEWORK_VERSION = 'F4-draft.3'
+PROMPT_VERSION = 'evidence-workflow-5'
 
 class ProviderConfig(BaseModel):
     provider: str = 'ollama'

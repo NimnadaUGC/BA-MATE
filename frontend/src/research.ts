@@ -5,8 +5,8 @@ import type {
   WorkflowGate,
 } from "./types";
 
-export const PROTOTYPE_VERSION = "BA Mate 1.0.0-beta.4";
-export const FRAMEWORK_VERSION = "F4-draft.2";
+export const PROTOTYPE_VERSION = "BA Mate 1.0.0-beta.5";
+export const FRAMEWORK_VERSION = "F4-draft.3";
 export const DATASET_VERSION = "2026.08";
 export const PROMPT_VERSION = "evidence-workflow-3";
 

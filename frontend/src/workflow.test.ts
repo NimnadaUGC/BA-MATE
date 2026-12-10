@@ -22,6 +22,34 @@ describe('research workflow invariants', () => {
     expect(p.traceLinks.at(-1)?.status).toBe('Pending');
     expect(() => applyProposal(p, run.id, ['requirements:0'], run.proposal)).toThrow('already been reviewed');
   });
+  it('rejects an incomplete INT-03 audit criterion without applying other selected edits', () => {
+    const { p, run } = prepared();
+    const answerId = 'CL-INT03-A05';
+    p.clarifications.push({
+      id: answerId, goalId: p.activeGoalId, status: 'Answered', owner: 'Stock control', priority: 'Important',
+      question: 'What goes in the audit record?', rationale: 'Preserve decision history.', sourceId: 'PROJECT-BRIEF',
+      answer: 'Keep the action, transfer reference, affected line quantities, actor and timestamp for each posted receipt and shortage decision. Record receipt counts and shortage adjustments as distinct actions.',
+      suggestions: [], affects: [],
+    });
+    run.fingerprint = evidenceFingerprint(p);
+    run.receipt.included_reference_ids.push(answerId);
+    const draft = structuredClone(run.proposal);
+    draft.questions = [{ question: 'Who owns overdue flags?', priority: 'Important', rationale: 'Confirm the owner', source_ids: ['PROJECT-BRIEF'] }];
+    draft.requirements[0] = {
+      ...draft.requirements[0], title: 'Record audit evidence', source_ids: [answerId],
+      acceptance_criteria: ['Audit posted receipts and shortage decisions with action, transfer reference, actor and timestamp.'],
+    };
+    const selection = ['questions:0', 'requirements:0'];
+    const before = structuredClone(p);
+    expect(() => applyProposal(p, run.id, selection, draft)).toThrow(/affected line quantities/);
+    expect(p).toEqual(before);
+    const corrected = 'Record the action, transfer reference, affected line quantities, actor and timestamp. Distinguish posted receipt counts from shortage adjustments in the audit history.';
+    draft.requirements[0].acceptance_criteria = [corrected];
+    applyProposal(p, run.id, selection, draft);
+    expect(run.status).toBe('accepted');
+    expect(p.requirements.at(-1)).toMatchObject({ status: 'draft', sourceIds: [answerId], fitCriteria: [corrected] });
+    expect(p.clarifications.at(-1)?.question).toBe('Who owns overdue flags?');
+  });
   it('retains all reviewed question context and exposes it in the queue context and exports', () => {
     const { p, run } = prepared();
     const source = p.sources[0];

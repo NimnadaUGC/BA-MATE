@@ -7,15 +7,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Project } from './types';
 import { api, type ProviderSettings } from './api';
 import { projectEvidence, type ModelContextItem } from './modelGateway';
+import { auditFieldCoverage } from './auditCriteria';
 import { modelSourceProblems, sourceCheckFingerprint } from './sourceScope';
 import { verifyGoalSourceOriginals } from './workspaceFiles';
-import { applyProposal, evidenceFingerprint, type Proposal, type RunMetadata, type SavedRun, type TaskKind } from './workflow';
+import { applyProposal, evidenceFingerprint, validateProposalAdoption, type Proposal, type RunMetadata, type SavedRun, type TaskKind } from './workflow';
 import { addAudit, blockers } from './store';
 import { notify } from './ui';
 const tasks: Record<TaskKind, { label: string; prompt: string }> = {
   clarify: { label: 'Find gaps and ask questions', prompt: 'Identify the most consequential missing facts or conflicts. Ask up to five targeted questions. Do not repeat questions already answered.' },
-  requirements: { label: 'Draft requirements and user stories', prompt: 'Draft up to three requirements and related user stories from reviewed evidence and clarification answers. Cover each relevant confirmed branch with testable criteria and cite its supporting answer or evidence. Keep open or superseded decisions distinct. If essential information is missing, ask questions instead.' },
-  validate: { label: 'Review quality and evidence', prompt: 'Review current requirements for ambiguity, testability and traceability. Compare relevant normal, exception and repeat paths to their supporting evidence and confirmed decisions, including who may authorize an action. Identify missing branches or conflicting and superseded rules as specific findings.' },
+  requirements: { label: 'Draft requirements and user stories', prompt: 'Draft up to three requirements and related user stories from reviewed evidence and clarification answers. Cover each relevant confirmed branch with testable criteria and cite its supporting answer or evidence. For an audit criterion, name every field required by the answer and keep distinct audit actions explicit. Keep open or superseded decisions distinct. If essential information is missing, ask questions instead.' },
+  validate: { label: 'Review quality and evidence', prompt: 'Review current requirements for ambiguity, testability and traceability. For each relevant complex branch, check the action and authority, resulting state, what the affected actor sees, and the supporting evidence or required audit fields. Identify missing outcomes or conflicting and superseded rules as specific findings.' },
   diagram: { label: 'Draft a process diagram', prompt: 'Create one Mermaid flowchart grounded in the reviewed requirements and business rules. Explain any unresolved assumptions.' },
   document: { label: 'Draft document sections', prompt: 'Draft concise SRS sections from the reviewed requirements. Identify gaps instead of inventing details. Cite evidence identifiers.' },
   impact: { label: 'Assess a proposed change', prompt: 'Assess the change described below against current evidence and artifacts. Identify affected requirement IDs, conflicting rules and necessary revalidation.' },
@@ -85,6 +86,16 @@ function ProposalEvidence({ ids, context, project, receipt, stale }: {
       </details>;
     })}
   </div>;
+}
+
+function AuditFieldReview({ checks }: { checks: ReturnType<typeof auditFieldCoverage> }) {
+  return checks.map(({ answerId, fields }) => <div key={answerId} className="context-note">
+    <strong>Audit fields from {answerId}</strong>
+    <p>Compare each phrase with the edited criteria and confirm its meaning before adding the draft.</p>
+    <ul>{fields.map(({ field, criterionNumbers }) => <li key={field}>
+      {field} · {criterionNumbers.length ? `Mentioned in criteria ${criterionNumbers.join(', ')}` : <strong>Missing from the criteria</strong>}
+    </li>)}</ul>
+  </div>);
 }
 
 export function WorkflowWorkbench({ project, update, initialTask = 'clarify', onOpenManual }: {
@@ -231,7 +242,7 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify', on
     const selectedAtStart = [...selected], editedAtStart = structuredClone(edited), checkedSources = acceptanceSourceKey(project);
     try {
       // Validate before starting an asynchronous source check.
-      applyProposal(structuredClone(project), pending.id, selectedAtStart, editedAtStart);
+      validateProposalAdoption(project, pending.id, selectedAtStart, editedAtStart);
       if (editedAtStart.diagrams.length) {
         const mermaid = (await import('mermaid')).default;
         for (const d of editedAtStart.diagrams) await mermaid.parse(d.source);
@@ -316,6 +327,7 @@ export function WorkflowWorkbench({ project, update, initialTask = 'clarify', on
           {group === 'diagrams' && <DiagramPreview source={String(values.source)} />}
           <label>Evidence identifiers (one per line)<textarea rows={2} value={item.source_ids.join('\n')} onChange={e => edit(group, index, 'source_ids', e.target.value)} /></label>
           <ProposalEvidence ids={item.source_ids} context={citedContext} project={project} receipt={pending.receipt} stale={proposalStale} />
+          {!proposalStale && 'acceptance_criteria' in item && <AuditFieldReview checks={auditFieldCoverage(project, item)} />}
           <details><summary>Available evidence ({pending.receipt.included_reference_ids.length})</summary><p>{pending.receipt.included_reference_ids.join(', ') || 'No evidence identifiers supplied.'}</p></details>
         </article>;
       }))}

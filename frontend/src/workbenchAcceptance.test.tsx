@@ -31,6 +31,42 @@ function button(text: string) { return [...container.querySelectorAll('button')]
 function status() { return container.querySelector('[aria-label="run status"]')?.textContent; }
 afterEach(() => { if (root) act(() => root.unmount()); container?.remove(); verify.mockReset(); });
 describe('workbench proposal source checks', () => {
+  it('shows a missing audit field beside the edited criteria and saves the correction', async () => {
+    const project = makeProject();
+    const run = project.aiRuns![0];
+    const answerId = 'CL-AUDIT';
+    project.clarifications.push({
+      id: answerId, priority: 'Important', question: 'Which fields does the audit record need?', rationale: 'Record receipt decisions.',
+      sourceId: 'PROJECT-BRIEF', owner: 'Stock control', status: 'Answered', goalId: project.activeGoalId, suggestions: [], affects: [],
+      answer: 'Keep the action, transfer reference, affected line quantities, actor and timestamp for each posted receipt and shortage decision.',
+    });
+    run.fingerprint = evidenceFingerprint(project);
+    run.receipt.included_reference_ids = [answerId];
+    run.proposal.questions = [];
+    run.proposal.requirements = [{
+      kind: 'Functional', title: 'Audit receipt and shortage decisions', statement: 'Keep a history of stock actions.',
+      rationale: 'Use the confirmed audit fields.', source_ids: [answerId], assumptions: [],
+      acceptance_criteria: ['Record action, transfer reference, actor and timestamp in the audit history.'],
+    }];
+    verify.mockResolvedValue(undefined);
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+    await act(async () => { root.render(<WorkflowWorkbench project={project} update={fn => fn(project)} />); });
+    expect(container.textContent).toContain('affected line quantities · Missing from the criteria');
+    await act(async () => { container.querySelector<HTMLInputElement>('.proposal-item input[type=checkbox]')!.click(); });
+    await act(async () => { button('Add 1 items').click(); });
+    expect(run.status).toBe('pending');
+    expect(verify).not.toHaveBeenCalled();
+    const criteria = [...container.querySelectorAll<HTMLLabelElement>('.proposal-item label')].find(label => label.textContent?.startsWith('acceptance criteria'))!.querySelector('textarea')!;
+    const corrected = 'Record action, transfer reference, affected line quantities, actor and timestamp. Distinguish receipt postings from shortage decisions.';
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(criteria, corrected);
+      criteria.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('affected line quantities · Mentioned in criteria 1');
+    await act(async () => { button('Add 1 items').click(); });
+    expect(run.status).toBe('accepted');
+    expect(project.requirements.at(-1)?.fitCriteria).toEqual([corrected]);
+  });
   it('places supplied routing evidence beside the criterion and keeps every selected branch on adoption', async () => {
     const project = makeProject();
     const answer = {
